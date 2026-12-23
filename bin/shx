@@ -1,0 +1,200 @@
+#!/usr/bin/env bash
+# shx — the shell with defaults.
+#   shx [--timeout N] [--bg] <command...>
+# 15 s ceiling · skip-list for find/rg/grep · last 200 lines + full log in .shx/logs/ · --bg handle.
+# bash 3.2 (macOS) and bash 5 (Linux). No eval: argv passes through untouched.
+D_TIME_LIMIT=15
+D_KEEP_LINES=200
+D_SKIP="node_modules .git dist build .next target venv vendor"
+
+# where the script lives (follow symlinks)
+SELF="$0"
+while [ -L "$SELF" ]; do
+  L="$(readlink "$SELF")"
+  case "$L" in /*) SELF="$L" ;; *) SELF="$(dirname "$SELF")/$L" ;; esac
+done
+SELF_DIR="$(cd "$(dirname "$SELF")" && pwd)"
+
+# config, first found: $SHX_CONF · next to shx · repo root · ~/.config/shx.conf
+CONF=""
+for C in "${SHX_CONF:-}" "$SELF_DIR/shx.conf" "$SELF_DIR/../shx.conf" "${HOME:-}/.config/shx.conf"; do
+  if [ -n "$C" ] && [ -f "$C" ]; then CONF="$C"; break; fi
+done
+TIME_LIMIT=$D_TIME_LIMIT; KEEP_LINES=$D_KEEP_LINES; SKIP=$D_SKIP
+[ -n "$CONF" ] && . "$CONF"
+[ -n "${SHX_TIMEOUT:-}" ] && TIME_LIMIT=$SHX_TIMEOUT
+case "$TIME_LIMIT" in ''|*[!0-9]*) TIME_LIMIT=$D_TIME_LIMIT ;; esac
+case "$KEEP_LINES" in ''|*[!0-9]*) KEEP_LINES=$D_KEEP_LINES ;; esac
+[ "$KEEP_LINES" -ge 1 ] || KEEP_LINES=$D_KEEP_LINES
+HAVE_PERL=0; command -v perl >/dev/null 2>&1 && HAVE_PERL=1
+HAVE_PGREP=0; command -v pgrep >/dev/null 2>&1 && HAVE_PGREP=1
+
+print_help() {
+  cat <<'EOF'
+shx 0.1 — the shell with defaults.
+
+  shx [--timeout N] [--bg] <command...>
+
+  15s ceiling; last 200 lines shown; whole output in .shx/logs/<timestamp>.log;
+  exit code, seconds and that path printed. find, rg and grep get the skip-list.
+
+recipes
+  git      shx git log --oneline -20
+  gh       shx gh issue list --state open --limit 20
+  rg       shx rg -n 'TODO' --type ts
+  find     shx find . -name '*.sql' -newer package.json
+  sqlite3  shx sqlite3 -readonly app.db '.tables'
+  curl     shx curl -fsSL https://api.github.com/repos/samanvaya5/shell-native
+
+  --timeout N, -t N   ceiling in seconds (0 = none)
+  --bg                detach; prints pid + log path, returns at once
+  shx 'git diff | head -40'    one quoted line runs through bash
+  config: $SHX_CONF > shx.conf next to shx > ~/.config/shx.conf; SHX_TIMEOUT overrides
+EOF
+}
+
+die() { printf 'shx: %s\n' "$*" >&2; exit 2; }
+ms_now() {
+  if [ "$HAVE_PERL" = 1 ]; then perl -MTime::HiRes=time -e 'printf "%d", time * 1000' 2>/dev/null || printf '%s000' "$(date +%s)"; else printf '%s000' "$(date +%s)"; fi
+}
+fmt_secs() { printf '%d.%ds' "$(($1 / 1000))" "$((($1 % 1000) / 100))"; }
+# a process and its descendants: TERM, wait 0.1s, KILL the survivors
+collect_tree() {
+  local p="$1" c
+  printf '%s ' "$p"
+  if [ "$HAVE_PGREP" = 1 ]; then for c in $(pgrep -P "$p" 2>/dev/null); do collect_tree "$c"; done; fi
+}
+kill_tree() {
+  local pids c
+  pids="$(collect_tree "$1")"
+  kill -TERM $pids 2>/dev/null
+  sleep 0.1
+  for c in $pids; do kill -0 "$c" 2>/dev/null && kill -KILL "$c" 2>/dev/null; done
+}
+
+# the skip-list — injected only when argv[0] is find / rg / grep
+inject_find() {
+  local i=1 n=${#cmd[@]} d tok act=0
+  local lead=() paths=() rest=() prune=() out=()
+  while [ "$i" -lt "$n" ]; do
+    case "${cmd[$i]}" in -H|-L|-P|-E) lead+=("${cmd[$i]}"); i=$((i + 1)) ;; *) break ;; esac
+  done
+  while [ "$i" -lt "$n" ]; do
+    case "${cmd[$i]}" in -*) break ;; '!'|'('|')') break ;; *) paths+=("${cmd[$i]}"); i=$((i + 1)) ;; esac
+  done
+  while [ "$i" -lt "$n" ]; do rest+=("${cmd[$i]}"); i=$((i + 1)); done
+  [ "${#paths[@]}" -eq 0 ] && paths=(.)
+  for d in $SKIP; do
+    if [ "${#prune[@]}" -eq 0 ]; then prune+=(-name "$d"); else prune+=(-o -name "$d"); fi
+  done
+  out=("${cmd[0]}" "${lead[@]}" "${paths[@]}")
+  if [ "${#prune[@]}" -gt 0 ]; then
+    # BSD find needs an explicit -print after "-prune -o"; skip it if the user gave an action
+    for tok in "${rest[@]}"; do
+      case "$tok" in -print|-print0|-fprint|-fprint0|-fls|-exec|-execdir|-ok|-okdir|-ls|-delete) act=1 ;; esac
+    done
+    out+=('(' "${prune[@]}" ')' -prune -o "${rest[@]}")
+    [ "$act" = 0 ] && out+=(-print)
+  else
+    out+=("${rest[@]}")
+  fi
+  cmd=("${out[@]}")
+}
+inject_flags() {  # $1 = rg | grep
+  local i=1 n=${#cmd[@]} d out=("${cmd[0]}")
+  for d in $SKIP; do
+    if [ "$1" = rg ]; then out+=(--glob "!$d" --glob "!$d/**"); else out+=(--exclude-dir="$d"); fi
+  done
+  while [ "$i" -lt "$n" ]; do out+=("${cmd[$i]}"); i=$((i + 1)); done
+  cmd=("${out[@]}")
+}
+
+# flags
+BG=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h|--help) print_help; exit 0 ;;
+    --bg) BG=1; shift ;;
+    --timeout|-t)
+      [ $# -ge 2 ] || die "--timeout needs a number of seconds"
+      case "$2" in ''|*[!0-9]*) die "--timeout wants whole seconds, got '$2'" ;; esac
+      TIME_LIMIT="$2"; shift 2 ;;
+    --timeout=*) set -- --timeout "${1#--timeout=}" "${@:2}" ;;
+    --) shift; break ;;
+    -?*) die "unknown option '$1' (try shx --help)" ;;
+    *) break ;;
+  esac
+done
+[ $# -gt 0 ] || { print_help >&2; exit 2; }
+RUN_SHELL=0
+[ $# -eq 1 ] && case "$1" in *" "*|*";"*|*"|"*|*"&"*|*">"*|*"<"*|*'$'*|*'`'*|*"
+"*) RUN_SHELL=1 ;; esac
+if [ "$RUN_SHELL" = 1 ]; then
+  cmd=("${BASH:-bash}" -c "$1")
+else
+  cmd=("$@")
+  case "${cmd[0]##*/}" in find) inject_find ;; rg) inject_flags rg ;; grep) inject_flags grep ;; esac
+fi
+# the log: .shx/logs/<timestamp>.log in the current directory
+LOG_ROOT="${SHX_LOG_DIR:-$PWD/.shx/logs}"
+mkdir -p "$LOG_ROOT" 2>/dev/null || die "cannot create log dir $LOG_ROOT"
+STAMP="$(date +%Y%m%d-%H%M%S)"
+LOG="$LOG_ROOT/$STAMP.log"
+[ -e "$LOG" ] && LOG="$LOG_ROOT/$STAMP-$$.log"
+# --bg: detach, print the handle, return at once
+if [ "$BG" = 1 ]; then
+  : > "$LOG"
+  PIDFILE="$LOG_ROOT/.bg-$STAMP-$$"
+  ( nohup "${cmd[@]}" > "$LOG" 2>&1 < /dev/null & echo $! > "$PIDFILE" )
+  pid=""; n=0
+  while [ -z "$pid" ] && [ "$n" -lt 40 ]; do pid="$(cat "$PIDFILE" 2>/dev/null)"; sleep 0.05; n=$((n + 1)); done
+  rm -f "$PIDFILE"
+  [ -n "$pid" ] || die "bg start failed; log=$LOG"
+  printf '[shx] bg pid=%s log=%s\n' "$pid" "$LOG"
+  printf '       running? kill -0 %s   read: tail -n 20 %s   stop: kill %s\n' "$pid" "$LOG" "$pid"
+  exit 0
+fi
+
+# foreground: launch, poll against the ceiling, kill the tree on timeout
+START_MS="$(ms_now)"
+: > "$LOG"
+exec 3>&2 2>/dev/null   # bash prints "Terminated: 15" here; keep it out of the output
+"${cmd[@]}" > "$LOG" 2>&1 &
+pid=$!
+TIMED_OUT=0
+if [ "$TIME_LIMIT" -gt 0 ]; then
+  DEADLINE_MS=$((START_MS + TIME_LIMIT * 1000))
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ "$(ms_now)" -ge "$DEADLINE_MS" ]; then
+      TIMED_OUT=1
+      kill_tree "$pid"
+      break
+    fi
+    sleep 0.1
+  done
+fi
+wait "$pid" 2>/dev/null
+code=$?
+END_MS="$(ms_now)"
+exec 2>&3 3>&-
+[ "$TIMED_OUT" = 1 ] && code=124
+ELAPSED_MS=$((END_MS - START_MS)); [ "$ELAPSED_MS" -lt 0 ] && ELAPSED_MS=0
+
+LINES="$(awk 'END { print NR }' "$LOG" 2>/dev/null)"
+case "$LINES" in ''|*[!0-9]*) LINES=0 ;; esac
+if [ "$TIMED_OUT" = 1 ]; then
+  printf '[shx] timeout %ss · exit %s · %s · log %s\n' "$TIME_LIMIT" "$code" "$(fmt_secs "$ELAPSED_MS")" "$LOG"
+  printf '[shx] cut at %ss; partial output below. --timeout N for one call, or --bg to detach.\n' "$TIME_LIMIT"
+else
+  printf '[shx] exit %s · %s · log %s\n' "$code" "$(fmt_secs "$ELAPSED_MS")" "$LOG"
+fi
+
+if [ "$LINES" -eq 0 ]; then
+  printf '[shx] (no output)\n'
+elif [ "$LINES" -gt "$KEEP_LINES" ]; then
+  printf -- '--- last %s of %s lines ---\n' "$KEEP_LINES" "$LINES"
+  tail -n "$KEEP_LINES" "$LOG"
+else
+  cat "$LOG"
+fi
+exit "$code"

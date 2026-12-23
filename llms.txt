@@ -1,0 +1,18 @@
+# shx
+
+> Give the model a shell, not another schema. Then give the shell a time limit. shx is one bash script that runs any command with a 15 s ceiling, a skip-list for find/rg/grep, the last 200 lines plus a path to the full log, and a --bg handle.
+
+Everything here is plain text and one bash script. If you are an agent, read skills/shell/SKILL.md and run `shx --help` once; then every command goes through `shx`.
+
+## Start here
+
+- [README.md](https://github.com/samanvaya5/shell-native/blob/main/README.md): the front door. The counts, the four defaults, a five-minute try, what is missing.
+- [bin/shx](https://github.com/samanvaya5/shell-native/blob/main/bin/shx): the whole tool, one bash script.
+- [shx.conf](https://github.com/samanvaya5/shell-native/blob/main/shx.conf): TIME_LIMIT, KEEP_LINES, SKIP — the three lines worth editing.
+- [skills/shell/SKILL.md](https://github.com/samanvaya5/shell-native/blob/main/skills/shell/SKILL.md): drop-in skill. The loop and the one rule.
+- [examples/before-after.md](https://github.com/samanvaya5/shell-native/blob/main/examples/before-after.md): the measured probes.
+
+## Optional
+
+- [PROVENANCE.md](https://github.com/samanvaya5/shell-native/blob/main/PROVENANCE.md): what was his, what the machine wrote.
+- [LICENSE](https://github.com/samanvaya5/shell-native/blob/main/LICENSE): MIT.

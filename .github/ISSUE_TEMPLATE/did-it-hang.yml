@@ -1,0 +1,38 @@
+name: Did it hang?
+description: Report one shx call that hung, timed out where it should not have, or never came back.
+title: "[hang] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        One call, four fields. Paste the shx line and what came back. A timeout that was right, or a command that never needed the ceiling, is as useful as a bug.
+  - type: input
+    id: command
+    attributes:
+      label: The command
+      placeholder: "shx find . -name '*.ts'"
+    validations:
+      required: true
+  - type: input
+    id: runtime
+    attributes:
+      label: The runtime
+      description: OS and bash version.
+      placeholder: "macOS, bash 3.2 / Ubuntu, bash 5.2"
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What it should have done
+      description: What came back instead, and what you expected.
+      placeholder: "came back after 15 s with exit 124; the same find normally takes 2 s"
+    validations:
+      required: true
+  - type: input
+    id: harness
+    attributes:
+      label: Harness + handle
+      placeholder: "Claude Code, Codex, Pi, other — @you or a repo link"
+    validations:
+      required: true
